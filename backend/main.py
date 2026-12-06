@@ -169,6 +169,14 @@ def idea_text(idea: Idea) -> str:
     return f"{idea.title} {idea.title} {idea.summary or ''} {tags} {idea.premise or ''}"
 
 
+NEG_WORDS = ("不", "别", "无需", "不要", "避免", "取消")
+
+
+def negation_count(text: str) -> int:
+    """数否定词，用来提示可能说反了。"""
+    return sum(text.count(word) for word in NEG_WORDS)
+
+
 def source_out(row: IdeaSource) -> dict:
     """返回拆分后的 ref，同时保留原始 source_ref。"""
     ref = None
@@ -234,16 +242,27 @@ def similar_ideas(idea_id: str, limit: int = 3):
         raise HTTPException(422, "limit 取 1 到 10")
     with Session(models.engine) as session:
         idea = find(session, idea_id)
-        others = [row for row in session.exec(select(Idea)).all() if row.idea_id != idea_id]
+        # 推荐范围：同一项目内的卡片；未归属项目的卡片只和未归属的比较
+        others = [
+            row for row in session.exec(select(Idea)).all()
+            if row.idea_id != idea_id and (row.project_id or "") == (idea.project_id or "")
+        ]
         if not others:
             return []
-        vecs = vectorize([idea_text(idea)] + [idea_text(row) for row in others])
-        pairs = [(sum(x * vecs[i + 1].get(w, 0) for w, x in vecs[0].items()), row) for i, row in enumerate(others)]
-        pairs.sort(key=lambda p: p[0], reverse=True)
+        texts = [idea_text(row) for row in others]
+        vecs = vectorize([idea_text(idea)] + texts)
+        my_neg = negation_count(idea_text(idea))
+        scored = []
+        for i, row in enumerate(others):
+            score = sum(x * vecs[i + 1].get(w, 0) for w, x in vecs[0].items())
+            # 两边否定词数量不同，说明可能是一个说做、一个说不做
+            scored.append((score, row, negation_count(texts[i]) != my_neg))
+        scored.sort(key=lambda item: item[0], reverse=True)
         weak = not (idea.summary or "").strip()  # 未填说明时结果不稳定，标记给前端
         return [
-            {"idea_id": row.idea_id, "title": row.title, "score": round(score, 3), "weak": weak}
-            for score, row in pairs
+            {"idea_id": row.idea_id, "title": row.title, "stage": row.stage,
+             "score": round(score, 3), "weak": weak, "negated": flipped}
+            for score, row, flipped in scored
             if score >= 0.25
         ][:limit]
 
@@ -372,7 +391,9 @@ def add_source(idea_id: str, payload: SourceIn):
     if payload.ref and payload.ref.messageId != payload.message_id:
         raise HTTPException(422, "坐标里的 messageId 和 message_id 对不上")
     with Session(models.engine) as session:
-        find(session, idea_id)
+        idea = find(session, idea_id)
+        if payload.ref and (idea.project_id or "") not in ("", payload.ref.projectId):
+            raise HTTPException(422, "项目归属不一致：这条出处不属于卡片所在项目")
         if session.get(IdeaSource, (idea_id, payload.message_id)):
             raise HTTPException(409, "这条出处已经存过")
         row = IdeaSource(
@@ -384,6 +405,61 @@ def add_source(idea_id: str, payload: SourceIn):
         session.add(row)
         session.commit()
         return source_out(row)
+
+
+@app.patch("/api/ideas/{idea_id}/sources/{message_id}")
+def update_source(idea_id: str, message_id: str, payload: SourceIn):
+    """改出处的坐标或原文，也用于把失效出处重新绑到另一条消息。"""
+    if payload.ref and not (payload.quote and payload.quote.strip()):
+        raise HTTPException(422, "有坐标的出处必须带原文片段")
+    if payload.ref and payload.ref.messageId != payload.message_id:
+        raise HTTPException(422, "坐标里的 messageId 和 message_id 对不上")
+    with Session(models.engine) as session:
+        idea = find(session, idea_id)
+        row = session.get(IdeaSource, (idea_id, message_id))
+        if row is None:
+            raise HTTPException(404, "找不到这条出处")
+        if payload.ref and (idea.project_id or "") not in ("", payload.ref.projectId):
+            raise HTTPException(422, "项目归属不一致：这条出处不属于卡片所在项目")
+        if payload.message_id != message_id and session.get(IdeaSource, (idea_id, payload.message_id)):
+            raise HTTPException(409, "新消息上已经有这条出处")
+        row.message_id = payload.message_id
+        row.source_ref = payload.ref.model_dump_json() if payload.ref else payload.source_ref
+        row.quote = payload.quote
+        session.commit()
+        return source_out(row)
+
+
+@app.get("/api/ideas/{idea_id}/sources/check")
+def check_sources(idea_id: str):
+    """向第二部分核对每条出处是否还能定位到原文。"""
+    base = os.environ.get("PART2_BASE", "http://127.0.0.1:8002").rstrip("/")
+    with Session(models.engine) as session:
+        find(session, idea_id)
+        rows = session.exec(
+            select(IdeaSource).where(IdeaSource.idea_id == idea_id).order_by(IdeaSource.created_at)
+        ).all()
+        refs = [json.loads(row.source_ref) for row in rows
+                if row.source_ref and row.source_ref.startswith("{")]
+        if not refs:
+            return [{"message_id": row.message_id, "status": "unknown"} for row in rows]
+        body = json.dumps({"refs": refs, "includeContext": False}).encode("utf-8")
+        req = urllib.request.Request(
+            base + "/api/trace/resolve-batch", data=body,
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                result = json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            raise HTTPException(503, "第二部分服务不可用：请确认 PART2_BASE 与 8002 端口")
+        state = {item["messageId"]: item["status"] for item in result}
+        return [
+            {"message_id": row.message_id,
+             "status": state.get(row.message_id, "unknown")
+             if row.source_ref and row.source_ref.startswith("{") else "unknown"}
+            for row in rows
+        ]
 
 
 @app.get("/api/source-link")
@@ -451,8 +527,11 @@ def create_relation(payload: RelationIn):
         raise HTTPException(422, "不能和自己标关系")
     small, big = sorted([payload.from_idea_id, payload.to_idea_id])  # 统一按编号排序，避免重复记录
     with Session(models.engine) as session:
-        find(session, small)
-        find(session, big)
+        left = find(session, small)
+        right = find(session, big)
+        # 只有两边都归属项目且项目不同才拒绝，未归属的卡片不参与比较
+        if left.project_id and right.project_id and left.project_id != right.project_id:
+            raise HTTPException(422, "跨项目的卡片不能标关系")
         exists = session.exec(
             select(IdeaRelation).where(
                 IdeaRelation.from_idea_id == small,

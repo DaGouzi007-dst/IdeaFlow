@@ -18,6 +18,11 @@ const editing = ref(false)
 const form = reactive({ title: '', summary: '', tags: '', premise: '', project_id: '' })
 const target = ref('')
 const type = ref('冲突')
+const checks = ref({})
+const checkError = ref('')
+const rebinding = ref('')
+const rebind = reactive({ message_id: '', quote: '', projectId: '', sessionId: '', charStart: '', charEnd: '' })
+const checkText = { ok: '原文对得上', drifted: '原文已改动', missing: '找不到原文', unknown: '未核对' }
 
 async function load() {
   try {
@@ -105,8 +110,12 @@ async function setRelation(rel, status) {
 
 // 相似度仅作提示，是否标记重复由人工判断
 async function markDuplicate(item) {
+  await markRelation(item, '重复')
+}
+
+async function markRelation(item, relationType) {
   try {
-    await api.relate({ from_idea_id: idea.value.idea_id, to_idea_id: item.idea_id, relation_type: '重复' })
+    await api.relate({ from_idea_id: idea.value.idea_id, to_idea_id: item.idea_id, relation_type: relationType })
     relations.value = await api.relations(idea.value.idea_id)
     similar.value = similar.value.filter((s) => s.idea_id !== item.idea_id)
   } catch (e) {
@@ -120,6 +129,60 @@ async function backToQuote(source) {
   try {
     const { link } = await api.sourceLink(source.ref)
     window.open(link, '_blank')
+  } catch (e) {
+    error.value = e.message
+  }
+}
+
+// 向第二部分批量核对出处，结果按 message_id 记下来
+async function checkAll() {
+  checkError.value = ''
+  try {
+    const rows = await api.checkSources(idea.value.idea_id)
+    checks.value = Object.fromEntries(rows.map((row) => [row.message_id, row.status]))
+  } catch (e) {
+    checkError.value = e.message
+  }
+}
+
+function startRebind(source) {
+  rebinding.value = source.message_id
+  const ref = source.ref || {}
+  Object.assign(rebind, {
+    message_id: source.message_id,
+    quote: source.quote || '',
+    projectId: ref.projectId || idea.value.project_id || '',
+    sessionId: ref.sessionId || '',
+    charStart: ref.charStart ?? '',
+    charEnd: ref.charEnd ?? '',
+  })
+}
+
+async function saveRebind(oldId) {
+  const quote = rebind.quote.trim()
+  if (!quote) {
+    error.value = '原文片段不能为空'
+    return
+  }
+  // 填了会话编号才带坐标，否则只存原文
+  const ref = rebind.sessionId.trim()
+    ? {
+        projectId: rebind.projectId.trim(),
+        sessionId: rebind.sessionId.trim(),
+        messageId: rebind.message_id.trim() || oldId,
+        charStart: rebind.charStart === '' ? null : Number(rebind.charStart),
+        charEnd: rebind.charEnd === '' ? null : Number(rebind.charEnd),
+        snippet: quote,
+      }
+    : null
+  try {
+    await api.updateSource(idea.value.idea_id, oldId, {
+      message_id: rebind.message_id.trim() || oldId,
+      quote,
+      ref,
+    })
+    rebinding.value = ''
+    sources.value = await api.sources(idea.value.idea_id)
   } catch (e) {
     error.value = e.message
   }
@@ -178,36 +241,64 @@ onMounted(async () => {
         </div>
       </form>
 
-      <h2>出处</h2>
+      <div class="row">
+        <h2>出处</h2>
+        <button type="button" class="plain" @click="checkAll">核对出处</button>
+      </div>
+      <p v-if="checkError" class="error">{{ checkError }}</p>
       <p v-if="!sources.length" class="hint">暂无出处。</p>
       <ul class="list">
-        <li v-for="source in sources" :key="source.message_id" class="card">
+        <li v-for="source in sources" :key="source.message_id" class="card"
+            :class="{ broken: ['missing', 'drifted'].includes(checks[source.message_id]) }">
           <div class="row">
             <strong>{{ source.message_id }}</strong>
+            <span v-if="checks[source.message_id]" class="state">
+              {{ checkText[checks[source.message_id]] }}
+            </span>
             <span v-if="source.source_ref && !source.ref" class="hint">{{ source.source_ref }}</span>
-            <span v-else-if="source.ref" class="hint">会话 {{ source.ref.sessionId }}</span>
+            <span v-else-if="source.ref" class="hint">
+              会话 {{ source.ref.sessionId }} · 第 {{ source.ref.charStart }}–{{ source.ref.charEnd }} 字
+            </span>
           </div>
           <p v-if="source.quote" class="quote">“{{ source.quote }}”</p>
           <div class="bar">
             <button type="button" class="plain" :disabled="!source.ref"
                     :title="source.ref ? '跳到原文那一句' : '这条出处没存坐标，跳不回去'"
                     @click="backToQuote(source)">回到原话</button>
+            <button type="button" class="plain" @click="startRebind(source)">重新绑定</button>
             <button type="button" class="danger" @click="removeSource(source)">移除出处</button>
           </div>
+          <form v-if="rebinding === source.message_id" class="rebind" @submit.prevent="saveRebind(source.message_id)">
+            <p class="hint">把这条出处指到另一条消息，或补上坐标。填了会话编号才会记住坐标。</p>
+            <input v-model="rebind.message_id" placeholder="消息编号" />
+            <input v-model="rebind.quote" placeholder="原文片段" />
+            <input v-model="rebind.projectId" placeholder="项目编号" />
+            <input v-model="rebind.sessionId" placeholder="会话编号（可以不填）" />
+            <input v-model="rebind.charStart" placeholder="起始字" />
+            <input v-model="rebind.charEnd" placeholder="结束字" />
+            <div class="bar">
+              <button type="submit">保存出处</button>
+              <button type="button" class="plain" @click="rebinding = ''">取消</button>
+            </div>
+          </form>
         </li>
       </ul>
 
       <h2>可能重复</h2>
+      <p class="hint">只在同一项目的卡片里比较。</p>
       <p v-if="!similar.length" class="hint">没有措辞接近的卡片。</p>
       <p v-else-if="similar[0].weak" class="hint">这张卡片没写说明，推荐可能不准。</p>
       <ul v-if="similar.length" class="list">
         <li v-for="item in similar" :key="item.idea_id" class="card">
           <div class="row">
             <RouterLink :to="'/ideas/' + item.idea_id">{{ item.title }}</RouterLink>
-            <span class="score">{{ Math.round(item.score * 100) }}% 像</span>
+            <span class="score">{{ item.stage }} · {{ Math.round(item.score * 100) }}% 像</span>
           </div>
+          <p v-if="item.negated" class="hint">两边说法里的否定词数量不同，可能是相反结论。</p>
           <div class="bar">
             <button type="button" class="plain" @click="markDuplicate(item)">标为重复</button>
+            <button v-if="item.negated" type="button" class="plain"
+                    @click="markRelation(item, '冲突')">标为冲突</button>
           </div>
         </li>
       </ul>
@@ -223,9 +314,19 @@ onMounted(async () => {
             </RouterLink>
             <span>{{ rel.relation_type }} · {{ rel.status }}</span>
           </div>
-          <div v-if="rel.status === '待确认'" class="bar">
-            <button type="button" @click="setRelation(rel, '已确认')">确认</button>
-            <button type="button" class="plain" @click="setRelation(rel, '已拒绝')">撤销</button>
+          <div class="bar">
+            <template v-if="rel.status === '待确认'">
+              <button type="button" @click="setRelation(rel, '已确认')">确认</button>
+              <button type="button" class="plain" @click="setRelation(rel, '已拒绝')">拒绝</button>
+            </template>
+            <template v-else-if="rel.status === '已确认'">
+              <button type="button" class="plain" @click="setRelation(rel, '待确认')">撤销确认</button>
+              <button type="button" class="plain" @click="setRelation(rel, '已拒绝')">改判拒绝</button>
+            </template>
+            <template v-else>
+              <button type="button" class="plain" @click="setRelation(rel, '已确认')">改判确认</button>
+              <button type="button" class="plain" @click="setRelation(rel, '待确认')">恢复待确认</button>
+            </template>
           </div>
         </li>
       </ul>
@@ -257,6 +358,10 @@ h2 { font-size: 16px; margin: 24px 0 8px; }
 .quote { margin: 8px 0 0; color: #374151; background: #f9fafb; padding: 8px 10px; border-radius: 8px; }
 
 .warn { border-color: #fcd34d; background: #fffbeb; }
+.broken { border-color: #fca5a5; background: #fef2f2; }
+.state { font-size: 12px; padding: 2px 6px; border-radius: 6px; color: #6b7280; background: #f3f4f6; }
+.broken .state { color: #b91c1c; background: #fee2e2; }
+.rebind { display: grid; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed #e5e7eb; }
 .score { color: #6b7280; font-size: 13px; white-space: nowrap; }
 .edit { display: grid; gap: 10px; }
 </style>

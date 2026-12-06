@@ -26,8 +26,10 @@ export const api = {
   remove: (id) => call('/ideas/' + id, 'DELETE'),
 
   sources: (id) => call(`/ideas/${id}/sources`),
+  checkSources: (id) => call(`/ideas/${id}/sources/check`),
   similar: (id, limit = 3) => call(`/ideas/${id}/similar?limit=${limit}`),
   addSource: (id, data) => call(`/ideas/${id}/sources`, 'POST', data),
+  updateSource: (id, messageId, data) => call(`/ideas/${id}/sources/${messageId}`, 'PATCH', data),
   removeSource: (id, messageId) => call(`/ideas/${id}/sources/${messageId}`, 'DELETE'),
 
   // 跳转地址由后端统一生成
