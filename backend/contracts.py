@@ -71,8 +71,13 @@ class ResolvedSource(Base):
     message: MessageDTO
     excerpt: str
     available: bool
-    precision: str = "exact"      # ← 新增：exact / message_only
+    precision: str = "exact"
     # exact = 有 charStart/End 且校验通过；message_only = 只定位到整条消息
+    reason: str | None = None
+    # None           正常
+    # ownership_mismatch  坐标里的 projectId/sessionId 与该消息不符
+    # range_invalid   charStart/charEnd 越界或倒序
+    # drift           片段能定位，但内容与 snippet 不一致
 
 
 class BatchResolveRequest(Base):

@@ -51,6 +51,8 @@ def init_from_part1_db(db_path: str, project_id: str | None = None) -> int:
 
 def init_from_plugin_exports(paths: list[str], project_id: str = "imported") -> int:
     """从 AI-Chat-Toolkit 导出的多个 JSON 初始化索引（测试用）。"""
+    if not paths:
+        raise ValueError("没有可导入的插件导出文件")
     import json
     from adapters.plugin_export_mapper import to_dtos
     dtos = []

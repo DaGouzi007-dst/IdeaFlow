@@ -33,31 +33,86 @@ class Indexer:
         self.conn = conn
 
     def rebuild(self, messages: list[MessageDTO]) -> int:
-        self.conn.execute("DELETE FROM search_doc")
-        self.conn.execute("DELETE FROM search_fts")
-        # 业务表：幂等 upsert
-        self.conn.executemany(
-            "INSERT OR REPLACE INTO sessions VALUES(?,?,?,?,?)",
-            list({(m.session_id, m.session_title, m.project_id, m.tool, m.created_at)
-                  for m in messages}),
-        )
-        self.conn.executemany(
-            "INSERT OR REPLACE INTO messages VALUES(?,?,?,?,?,?,?)",
-            [(m.id, m.session_id, m.seq, m.role, m.content, m.created_at, m.content_hash)
-             for m in messages],
-        )
-        # 索引表：逐条插入，保证 rowid 与 FTS rowid 对齐
-        for m in messages:
+        """按传入快照重建：业务表与索引表都先清空，不会保留旧副本。"""
+        if not messages:
+            raise ValueError("rebuild 需要非空消息列表；如需清空数据请显式调用 clear()")
+        with self.conn:                     # 事务：失败自动回滚
+            self.conn.execute("DELETE FROM search_doc")
+            self.conn.execute("DELETE FROM search_fts")
+            self.conn.execute("DELETE FROM messages")
+            self.conn.execute("DELETE FROM sessions")
+            self.conn.executemany(
+                "INSERT OR REPLACE INTO sessions VALUES(?,?,?,?,?)",
+                list({(m.session_id, m.session_title, m.project_id, m.tool, m.created_at)
+                      for m in messages}),
+            )
+            self.conn.executemany(
+                "INSERT OR REPLACE INTO messages VALUES(?,?,?,?,?,?,?)",
+                [(m.id, m.session_id, m.seq, m.role, m.content, m.created_at, m.content_hash)
+                 for m in messages],
+            )
+            for m in messages:
+                self.conn.execute(
+                    "INSERT INTO search_doc VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (m.id, m.session_id, m.session_title, m.project_id, m.seq,
+                     m.role, m.tool, m.created_at, m.content,
+                     tokenize(m.content), m.content_hash),
+                )
+                rowid = self.conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+                self.conn.execute(
+                    "INSERT INTO search_fts(rowid, tokens) VALUES(?,?)",
+                    (rowid, tokenize(m.content)),
+                )
+        return len(messages)
+
+    def clear(self) -> None:
+        """清空业务表与索引表。"""
+        with self.conn:
+            for table in ("search_doc", "search_fts", "messages", "sessions"):
+                self.conn.execute(f"DELETE FROM {table}")
+
+    def delete_by_session(self, session_id: str) -> int:
+        """删除某会话及其消息、索引。返回删除的消息数。"""
+        rowids = [r[0] for r in self.conn.execute(
+            "SELECT rowid FROM search_doc WHERE session_id=?", (session_id,))]
+        with self.conn:
+            for rowid in rowids:
+                self.conn.execute("DELETE FROM search_fts WHERE rowid=?", (rowid,))
+            self.conn.execute("DELETE FROM search_doc WHERE session_id=?", (session_id,))
+            self.conn.execute("DELETE FROM messages WHERE session_id=?", (session_id,))
+            self.conn.execute("DELETE FROM sessions WHERE id=?", (session_id,))
+        return len(rowids)
+
+    def prune_stale(self) -> int:
+        """删除索引中“业务表已不存在”的残留行，返回清理条数。"""
+        rows = self.conn.execute(
+            "SELECT rowid FROM search_doc WHERE message_id NOT IN (SELECT id FROM messages)"
+        ).fetchall()
+        with self.conn:
+            for (rowid,) in rows:
+                self.conn.execute("DELETE FROM search_fts WHERE rowid=?", (rowid,))
+                self.conn.execute("DELETE FROM search_doc WHERE rowid=?", (rowid,))
+        return len(rows)
+
+    def upsert_one(self, m: MessageDTO) -> None:
+        """单条新增/更新（先删旧 FTS 行，避免 rowid 错位）。"""
+        old = self.conn.execute(
+            "SELECT rowid FROM search_doc WHERE message_id=?", (m.id,)).fetchone()
+        with self.conn:
+            if old:
+                self.conn.execute("DELETE FROM search_fts WHERE rowid=?", (old[0],))
+            self.conn.execute("DELETE FROM search_doc WHERE message_id=?", (m.id,))
+            self.conn.execute(
+                "INSERT OR REPLACE INTO sessions VALUES(?,?,?,?,?)",
+                (m.session_id, m.session_title, m.project_id, m.tool, m.created_at))
+            self.conn.execute(
+                "INSERT OR REPLACE INTO messages VALUES(?,?,?,?,?,?,?)",
+                (m.id, m.session_id, m.seq, m.role, m.content, m.created_at, m.content_hash))
             self.conn.execute(
                 "INSERT INTO search_doc VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 (m.id, m.session_id, m.session_title, m.project_id, m.seq,
                  m.role, m.tool, m.created_at, m.content,
-                 tokenize(m.content), m.content_hash),
-            )
+                 tokenize(m.content), m.content_hash))
             rowid = self.conn.execute("SELECT last_insert_rowid()").fetchone()[0]
-            self.conn.execute(
-                "INSERT INTO search_fts(rowid, tokens) VALUES(?,?)",
-                (rowid, tokenize(m.content)),
-            )
-        self.conn.commit()
-        return len(messages)
+            self.conn.execute("INSERT INTO search_fts(rowid, tokens) VALUES(?,?)",
+                              (rowid, tokenize(m.content)))

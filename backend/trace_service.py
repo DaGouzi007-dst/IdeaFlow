@@ -15,19 +15,47 @@ class TraceService:
         msg = self.source.get_message(ref.message_id)
         if not msg:
             return None
-        # 没有偏移 → 整条消息
+
+        # ① 归属校验：坐标必须指向这条消息所在的会话与项目
+        if ref.project_id != msg.project_id or ref.session_id != msg.session_id:
+            return ResolvedSource(
+                ref=ref, session_title=msg.session_title,
+                message=msg, excerpt="",
+                available=False, precision="message_only",
+                reason="ownership_mismatch",
+            )
+
+        # ② 无偏移 → 整条消息
         if ref.char_start is None or ref.char_end is None:
             return ResolvedSource(
                 ref=ref, session_title=msg.session_title,
                 message=msg, excerpt=msg.content,
-                available=True, precision="message_only",      # ←
+                available=True, precision="message_only",
             )
+
+        # ③ 范围校验
+        if (ref.char_start < 0 or ref.char_end > len(msg.content)
+                or ref.char_end < ref.char_start):
+            return ResolvedSource(
+                ref=ref, session_title=msg.session_title,
+                message=msg, excerpt="",
+                available=False, precision="message_only",
+                reason="range_invalid",
+            )
+
+        # ④ 切片 + 漂移比对
         excerpt = msg.content[ref.char_start:ref.char_end]
-        ok = ref.snippet is None or excerpt == ref.snippet
+        if ref.snippet is not None and excerpt != ref.snippet:
+            return ResolvedSource(
+                ref=ref, session_title=msg.session_title,
+                message=msg, excerpt=excerpt,
+                available=False, precision="message_only",
+                reason="drift",
+            )
         return ResolvedSource(
             ref=ref, session_title=msg.session_title,
             message=msg, excerpt=excerpt,
-            available=ok, precision="exact" if ok else "message_only",  # ←
+            available=True, precision="exact",
         )
 
     def resolve_batch(self, req: BatchResolveRequest) -> list[dict]:   # ← 新增
@@ -38,7 +66,8 @@ class TraceService:
             if r is None:
                 out.append({"messageId": ref.message_id, "status": "missing"})
                 continue
-            item = {"messageId": ref.message_id, "status": "ok" if r.available else "drifted",
+            status = "ok" if r.available else (r.reason or "drifted")
+            item = {"messageId": ref.message_id, "status": status,
                     "resolved": r.model_dump(by_alias=True)}
             if req.include_context:
                 ctx = self.get_context(ref, before=1, after=1)
@@ -50,6 +79,8 @@ class TraceService:
     def get_context(self, ref: SourceRef, before: int = 2, after: int = 2) -> ContextWindow | None:
         msg = self.source.get_message(ref.message_id)
         if not msg:
+            return None
+        if ref.project_id != msg.project_id or ref.session_id != msg.session_id:
             return None
         window = self.source.get_window(msg.session_id, msg.seq, before, after)
         return ContextWindow(
@@ -65,9 +96,18 @@ class TraceService:
             msg = self.source.get_message(ref.message_id)
             if not msg:
                 result[ref.message_id] = "missing"
-            elif (ref.char_start is not None and ref.char_end is not None
-                  and ref.snippet is not None
-                  and msg.content[ref.char_start:ref.char_end] != ref.snippet):
+                continue
+            if ref.project_id != msg.project_id or ref.session_id != msg.session_id:
+                result[ref.message_id] = "ownership_mismatch"
+                continue
+            if ref.char_start is not None and ref.char_end is not None:
+                if (ref.char_start < 0 or ref.char_end > len(msg.content)
+                        or ref.char_end < ref.char_start):
+                    result[ref.message_id] = "range_invalid"
+                    continue
+            if (ref.char_start is not None and ref.char_end is not None
+                    and ref.snippet is not None
+                    and msg.content[ref.char_start:ref.char_end] != ref.snippet):
                 result[ref.message_id] = "drifted"
             else:
                 result[ref.message_id] = "ok"
