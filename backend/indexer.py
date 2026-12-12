@@ -32,6 +32,31 @@ class Indexer:
     def __init__(self, conn: sqlite3.Connection):
         self.conn = conn
 
+    def _write(self, messages: list[MessageDTO]) -> None:
+            """把消息写入业务表与索引表（调用方负责事务）。"""
+            self.conn.executemany(
+                "INSERT OR REPLACE INTO sessions VALUES(?,?,?,?,?)",
+                list({(m.session_id, m.session_title, m.project_id, m.tool, m.created_at)
+                    for m in messages}),
+            )
+            self.conn.executemany(
+                "INSERT OR REPLACE INTO messages VALUES(?,?,?,?,?,?,?)",
+                [(m.id, m.session_id, m.seq, m.role, m.content, m.created_at, m.content_hash)
+                for m in messages],
+            )
+            for m in messages:
+                self.conn.execute(
+                    "INSERT INTO search_doc VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (m.id, m.session_id, m.session_title, m.project_id, m.seq,
+                    m.role, m.tool, m.created_at, m.content,
+                    tokenize(m.content), m.content_hash),
+                )
+                rowid = self.conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+                self.conn.execute(
+                    "INSERT INTO search_fts(rowid, tokens) VALUES(?,?)",
+                    (rowid, tokenize(m.content)),
+                )
+
     def rebuild(self, messages: list[MessageDTO]) -> int:
         """按传入快照重建：业务表与索引表都先清空，不会保留旧副本。"""
         if not messages:
@@ -41,29 +66,30 @@ class Indexer:
             self.conn.execute("DELETE FROM search_fts")
             self.conn.execute("DELETE FROM messages")
             self.conn.execute("DELETE FROM sessions")
-            self.conn.executemany(
-                "INSERT OR REPLACE INTO sessions VALUES(?,?,?,?,?)",
-                list({(m.session_id, m.session_title, m.project_id, m.tool, m.created_at)
-                      for m in messages}),
-            )
-            self.conn.executemany(
-                "INSERT OR REPLACE INTO messages VALUES(?,?,?,?,?,?,?)",
-                [(m.id, m.session_id, m.seq, m.role, m.content, m.created_at, m.content_hash)
-                 for m in messages],
-            )
-            for m in messages:
-                self.conn.execute(
-                    "INSERT INTO search_doc VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                    (m.id, m.session_id, m.session_title, m.project_id, m.seq,
-                     m.role, m.tool, m.created_at, m.content,
-                     tokenize(m.content), m.content_hash),
-                )
-                rowid = self.conn.execute("SELECT last_insert_rowid()").fetchone()[0]
-                self.conn.execute(
-                    "INSERT INTO search_fts(rowid, tokens) VALUES(?,?)",
-                    (rowid, tokenize(m.content)),
-                )
+            self._write(messages)
         return len(messages)
+
+    def replace_project(self, project_id: str, messages: list[MessageDTO]) -> int:
+            """只替换指定项目：删除该项目原有会话、消息与索引，再写入新数据。
+
+            允许 messages 为空，用于"该项目已被清空"的场景。
+            """
+            with self.conn:
+                session_ids = {r[0] for r in self.conn.execute(
+                    "SELECT id FROM sessions WHERE project_id = ?", (project_id,))}
+                session_ids |= {r[0] for r in self.conn.execute(
+                    "SELECT DISTINCT session_id FROM search_doc WHERE project_id = ?", (project_id,))}
+                for sid in session_ids:
+                    rowids = [r[0] for r in self.conn.execute(
+                        "SELECT rowid FROM search_doc WHERE session_id = ?", (sid,))]
+                    for rid in rowids:
+                        self.conn.execute("DELETE FROM search_fts WHERE rowid = ?", (rid,))
+                    self.conn.execute("DELETE FROM search_doc WHERE session_id = ?", (sid,))
+                    self.conn.execute("DELETE FROM messages WHERE session_id = ?", (sid,))
+                    self.conn.execute("DELETE FROM sessions WHERE id = ?", (sid,))
+                if messages:
+                    self._write(messages)
+            return len(messages)
 
     def clear(self) -> None:
         """清空业务表与索引表。"""

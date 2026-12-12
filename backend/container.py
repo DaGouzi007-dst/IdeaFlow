@@ -46,7 +46,10 @@ def init_from_aggregate(path: str) -> int:
 def init_from_part1_db(db_path: str, project_id: str | None = None) -> int:
     """直读第一模块 sessionhub.db 并重建索引（临时方案，待其提供列表接口后改 HTTP）。"""
     from adapters.part1_source import load_from_part1_db
-    return Indexer(_conn).rebuild(load_from_part1_db(db_path, project_id))
+    messages = load_from_part1_db(db_path, project_id)
+    if project_id:
+        return Indexer(_conn).replace_project(project_id, messages)
+    return Indexer(_conn).rebuild(messages)
 
 
 def init_from_plugin_exports(paths: list[str], project_id: str = "imported") -> int:

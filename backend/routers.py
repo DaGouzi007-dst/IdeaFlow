@@ -6,6 +6,7 @@ from contracts import (
     ResolvedSource, ContextWindow,
 )
 from container import get_search_service, get_trace_service, get_source, get_db
+from sync import maybe_sync, sync_status
 # routers.py 修改 /api/trace/resolve-batch
 
 from contracts import BatchResolveRequest   # ← 新增 import
@@ -16,6 +17,7 @@ router = APIRouter()
 
 @router.post("/api/search", response_model=SearchResult)
 def search(q: SearchQuery, svc=Depends(get_search_service)):
+    maybe_sync()
     return svc.search(q)
 
 
@@ -30,6 +32,19 @@ def list_tools():
     return [{"tool": r[0], "count": r[1]} for r in rows]
 
 
+@router.post("/api/admin/sync")
+def admin_sync():
+    """手动触发一次同步（第一模块导入成功后也可调用此接口）。"""
+    changed = maybe_sync(force=True)
+    return {"synced": changed, **sync_status()}
+
+
+@router.get("/api/admin/index/status")
+def admin_index_status():
+    """查看自动同步状态：源库路径、最后同步时间、索引消息数、最近错误。"""
+    return sync_status()
+
+
 @router.get("/api/trace/resolve", response_model=ResolvedSource | None)
 def resolve(projectId: str, sessionId: str, messageId: str,
             charStart: int | None = None, charEnd: int | None = None,
@@ -42,6 +57,7 @@ def resolve(projectId: str, sessionId: str, messageId: str,
 
 @router.post("/api/trace/resolve-batch")
 def resolve_batch(req: BatchResolveRequest, svc=Depends(get_trace_service)):
+    maybe_sync()
     return svc.resolve_batch(req)
 
 
