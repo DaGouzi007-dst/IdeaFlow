@@ -6,7 +6,7 @@ from contracts import (
     ResolvedSource, ContextWindow,
 )
 from container import get_search_service, get_trace_service, get_source, get_db
-from sync import maybe_sync, sync_status
+from sync import maybe_sync, sync_status, search_state
 # routers.py 修改 /api/trace/resolve-batch
 
 from contracts import BatchResolveRequest   # ← 新增 import
@@ -18,7 +18,13 @@ router = APIRouter()
 @router.post("/api/search", response_model=SearchResult)
 def search(q: SearchQuery, svc=Depends(get_search_service)):
     maybe_sync()
-    return svc.search(q)
+    result = svc.search(q)
+    state = search_state()
+    result.index_available = state["indexAvailable"]
+    result.stale = state["stale"]
+    result.sync_error = state["syncError"]
+    result.last_synced_at = state["lastSyncedAt"]
+    return result
 
 
 @router.get("/api/tools")

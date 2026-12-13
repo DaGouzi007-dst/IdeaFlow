@@ -1,4 +1,5 @@
 """组合根：唯一装配点。换数据源 / 换检索器只改此文件。"""
+import os
 import sqlite3
 from indexer import Indexer, init_db
 from retriever import KeywordRetriever
@@ -6,7 +7,7 @@ from source import LocalSource, load_from_json
 from search_service import SearchService
 from trace_service import TraceService
 
-_conn = sqlite3.connect("search.db", check_same_thread=False)
+_conn = sqlite3.connect(os.environ.get("SEARCH_DB", "search.db"), check_same_thread=False)
 init_db(_conn)
 _source = LocalSource(_conn)
 _search = SearchService(KeywordRetriever(_conn), _source)

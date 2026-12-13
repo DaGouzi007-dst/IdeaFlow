@@ -60,7 +60,12 @@ class SearchResult(Base):
     total: int
     page: int
     took_ms: int
-    relaxed: bool = False      # ← 新增
+    relaxed: bool = False
+    # 索引状态：供页面区分“确实没有匹配”与“索引没更新/刷新失败”
+    index_available: bool = True     # False：没有任何可用索引
+    stale: bool = False              # True：结果可能不是最新的
+    sync_error: str | None = None    # 同步失败原因
+    last_synced_at: str | None = None
 
 
 # contracts.py 修改 ResolvedSource，新增 BatchResolveRequest

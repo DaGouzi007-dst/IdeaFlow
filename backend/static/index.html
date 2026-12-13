@@ -21,6 +21,13 @@
   .actions button{background:#fff;color:#4a90e2;border:1px solid #4a90e2;padding:4px 12px;font-size:13px}
   .snip{font-size:14px;color:#333}
   mark{background:#fff3a0;padding:0 2px}
+  .banner{margin:0 0 12px;padding:10px 14px;border-radius:10px;font-size:13px;
+          display:flex;align-items:center;gap:10px}
+  .banner.warn{background:#fffbeb;border:1px solid #fcd34d;color:#92400e}
+  .banner.error{background:#fef2f2;border:1px solid #fca5a5;color:#991b1b}
+  .banner.hidden{display:none}
+  .banner button{margin-left:auto;border:1px solid currentColor;background:#fff;
+                 border-radius:8px;padding:4px 10px;font-size:12.5px;cursor:pointer;color:inherit}
   .empty{color:#999;text-align:center;padding:40px 0}
 </style>
 </head>
@@ -35,6 +42,7 @@
 </div>
 
 <div id="info"></div>
+<div id="banner" class="banner hidden"></div>
 <div id="list"></div>
 
 <script>
@@ -108,9 +116,12 @@ function renderSnippet(snippet, highlights) {
   return out;
 }
 
+let lastQuery = '';
+
 async function doSearch() {
   const q = document.getElementById('q').value.trim();
   if (!q) return;
+  lastQuery = q;
   const btn = document.getElementById('btn');
   const info = document.getElementById('info');
   btn.disabled = true;
@@ -140,14 +151,36 @@ async function doSearch() {
 
 function render(data) {
   const info = document.getElementById('info');
+  const banner = document.getElementById('banner');
   const relaxHint = data.relaxed
     ? ' · <span style="color:#e67e22">未找到同时含全部关键词的消息，已放宽为包含任一词</span>'
     : '';
   info.innerHTML = `共 ${data.total} 条 · ${data.tookMs}ms${relaxHint}`;
+
+  // 索引状态：不可用 / 可能过期 / 正常
+  const unavailable = data.indexAvailable === false;
+  const stale = !!data.stale && !unavailable;
+  if (unavailable) {
+    banner.className = 'banner error';
+    banner.innerHTML = `索引暂不可用：${esc(data.syncError || '无法同步第一模块数据')} `
+      + `<button id="retrySync" type="button">重试同步</button>`;
+  } else if (stale) {
+    banner.className = 'banner warn';
+    banner.innerHTML = `结果可能不是最新的：${esc(data.syncError || '索引同步失败')} `
+      + `<button id="retrySync" type="button">重试同步</button>`;
+  } else {
+    banner.className = 'banner hidden';
+    banner.innerHTML = '';
+  }
+  const retry = document.getElementById('retrySync');
+  if (retry) retry.addEventListener('click', retrySync);
+
   const list = document.getElementById('list');
 
   if (!data.hits.length) {
-    list.innerHTML = '<p class="empty">没有匹配的结果，试试减少关键词或清除筛选</p>';
+    list.innerHTML = unavailable
+      ? '<p class="empty">索引不可用，暂时无法判断是否有匹配结果，请点击上方「重试同步」。</p>'
+      : '<p class="empty">没有匹配的结果，试试减少关键词或清除筛选</p>';
     return;
   }
 
@@ -190,6 +223,24 @@ function render(data) {
       window.open(btn.dataset.ideaUrl, '_blank');
     });
   });
+}
+
+async function retrySync() {
+  const info = document.getElementById('info');
+  const btn = document.getElementById('btn');
+  if (!document.getElementById('q').value.trim() && lastQuery) {
+    document.getElementById('q').value = lastQuery;
+  }
+  info.textContent = '正在重新同步索引…';
+  btn.disabled = true;
+  try {
+    await fetch('/api/admin/sync', { method: 'POST' });
+  } catch (e) {
+    // 同步失败时由随后的搜索带回最新状态
+  } finally {
+    btn.disabled = false;
+  }
+  await doSearch();
 }
 
 document.getElementById('btn').addEventListener('click', doSearch);
