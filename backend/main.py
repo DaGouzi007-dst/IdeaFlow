@@ -569,7 +569,7 @@ def update_relation(relation_id: str, payload: RelationPatch):
 
 
 if __name__ == "__main__":
-    # 端口由环境变量 PORT 指定，默认 8000
+    # 端口由环境变量 PORT 指定，默认 8003（组内联调约定：会话 8001、检索 8002、想法 8003、任务 8000）
     import uvicorn
 
-    uvicorn.run("main:app", host="127.0.0.1", port=int(os.getenv("PORT", "8000")))
+    uvicorn.run("main:app", host="127.0.0.1", port=int(os.getenv("PORT", "8003")))

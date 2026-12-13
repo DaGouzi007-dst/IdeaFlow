@@ -1,8 +1,8 @@
-﻿# 启动后端（带热重载）
-# 用法：在仓库根目录执行  .\scripts\dev-backend.ps1            默认 8000
-#                           .\scripts\dev-backend.ps1 -Port 8003  联调用这个端口
+# 启动后端（带热重载）
+# 用法：在仓库根目录执行  .\scripts\dev-backend.ps1            默认 8003（联调约定）
+#                           .\scripts\dev-backend.ps1 -Port 8000  自己调试也可以换端口
 
-param([int]$Port = 8000)
+param([int]$Port = 8003)
 
 $root = Split-Path -Parent $PSScriptRoot
 $backend = Join-Path $root 'backend'

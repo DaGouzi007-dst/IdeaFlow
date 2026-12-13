@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 
@@ -22,7 +22,18 @@ const checks = ref({})
 const checkError = ref('')
 const rebinding = ref('')
 const rebind = reactive({ message_id: '', quote: '', projectId: '', sessionId: '', charStart: '', charEnd: '' })
-const checkText = { ok: '原文对得上', drifted: '原文已改动', missing: '找不到原文', unknown: '未核对' }
+// 三态文案与任务页对齐：有效 / 原文已改动 / 失效；"暂无法核对"指检索服务没响应，不算失效
+const checkText = { ok: '有效', drifted: '原文已改动', missing: '失效', unknown: '暂无法核对' }
+const checkClass = { ok: 'state--ok', drifted: 'state--warn', missing: 'state--bad', unknown: 'state--muted' }
+const checkHint = {
+  drifted: '原文还在，但内容对不上了：这条结论可能要复核',
+  missing: '已经找不到这条原文：请重新绑定或移除',
+  unknown: '检索服务没有响应：稍后点「核对出处」再试',
+}
+// 需要动手处理的条数，只有失效和已改动算，暂无法核对不算
+const todoCount = computed(() =>
+  sources.value.filter((source) => ['drifted', 'missing'].includes(checks.value[source.message_id])).length,
+)
 
 async function load() {
   try {
@@ -246,13 +257,18 @@ onMounted(async () => {
         <button type="button" class="plain" @click="checkAll">核对出处</button>
       </div>
       <p v-if="checkError" class="error">{{ checkError }}</p>
+      <p v-else-if="todoCount" class="todo">有 {{ todoCount }} 条出处需要处理，标黄的先复核结论，标红的重新绑定或移除。</p>
       <p v-if="!sources.length" class="hint">暂无出处。</p>
       <ul class="list">
         <li v-for="source in sources" :key="source.message_id" class="card"
-            :class="{ broken: ['missing', 'drifted'].includes(checks[source.message_id]) }">
+            :class="{
+              'src--warn': checks[source.message_id] === 'drifted',
+              'src--bad': checks[source.message_id] === 'missing',
+              'src--muted': checks[source.message_id] === 'unknown',
+            }">
           <div class="row">
             <strong>{{ source.message_id }}</strong>
-            <span v-if="checks[source.message_id]" class="state">
+            <span v-if="checks[source.message_id]" class="state" :class="checkClass[checks[source.message_id]]">
               {{ checkText[checks[source.message_id]] }}
             </span>
             <span v-if="source.source_ref && !source.ref" class="hint">{{ source.source_ref }}</span>
@@ -261,6 +277,9 @@ onMounted(async () => {
             </span>
           </div>
           <p v-if="source.quote" class="quote">“{{ source.quote }}”</p>
+          <p v-if="checkHint[checks[source.message_id]]" class="state-hint">
+            {{ checkHint[checks[source.message_id]] }}
+          </p>
           <div class="bar">
             <button type="button" class="plain" :disabled="!source.ref"
                     :title="source.ref ? '跳到原文那一句' : '这条出处没存坐标，跳不回去'"
@@ -357,10 +376,16 @@ h2 { font-size: 16px; margin: 24px 0 8px; }
 .list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
 .quote { margin: 8px 0 0; color: #374151; background: #f9fafb; padding: 8px 10px; border-radius: 8px; }
 
-.warn { border-color: #fcd34d; background: #fffbeb; }
-.broken { border-color: #fca5a5; background: #fef2f2; }
 .state { font-size: 12px; padding: 2px 6px; border-radius: 6px; color: #6b7280; background: #f3f4f6; }
-.broken .state { color: #b91c1c; background: #fee2e2; }
+.state--ok { color: #047857; background: #d1fae5; }
+.state--warn { color: #b45309; background: #fef3c7; }
+.state--bad { color: #b91c1c; background: #fee2e2; }
+.state--muted { color: #6b7280; background: #f3f4f6; }
+.src--warn { border-color: #fcd34d; background: #fffbeb; }
+.src--bad { border-color: #fca5a5; background: #fef2f2; }
+.src--muted { border-color: #e5e7eb; }
+.state-hint { margin: 6px 0 0; font-size: 13px; color: #6b7280; }
+.todo { margin: 0 0 8px; font-size: 13px; color: #92400e; }
 .rebind { display: grid; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed #e5e7eb; }
 .score { color: #6b7280; font-size: 13px; white-space: nowrap; }
 .edit { display: grid; gap: 10px; }

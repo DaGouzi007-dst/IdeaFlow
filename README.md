@@ -54,8 +54,8 @@
 
 ```powershell
 .\scripts\setup.ps1        # 建虚拟环境、装后端依赖
-.\scripts\dev-backend.ps1  # 后端 http://127.0.0.1:8000/docs
-# 联调时换成自己的端口：.\scripts\dev-backend.ps1 -Port 8003
+.\scripts\dev-backend.ps1  # 后端 http://127.0.0.1:8003/docs
+# 想换端口：.\scripts\dev-backend.ps1 -Port 8000
 ```
 
 前端另开一个终端：
@@ -67,6 +67,6 @@ npm run dev                # http://127.0.0.1:5172
 ```
 
 端口约定：第一部分 5171 / 8001，第二部分 8002，第三部分（本仓库）5172 / 8003，第四部分 5173 / 8000。
-前端默认把 `/api` 代理到 8000；联调时用 `$env:VITE_BACKEND='http://127.0.0.1:8003'` 后再 `npm run dev`。
+前端默认把 `/api` 代理到 8003；端口不一致时用 `$env:VITE_BACKEND='http://127.0.0.1:8000'` 后再 `npm run dev`。
 
 模块 3 的表结构见 [docs/ideaflow/想法卡片字段设计.md](docs/ideaflow/想法卡片字段设计.md)。
